@@ -31,6 +31,35 @@ type TValueIn = number | Animated.Value | undefined;
 
 type Props = Partial<Region> | undefined;
 
+type FrameHandle = {
+  kind: 'raf' | 'timeout';
+  id: number;
+};
+
+type RegionListener = {
+  latitude: string;
+  longitude: string;
+  latitudeDelta: string;
+  longitudeDelta: string;
+  callback: (region: Region) => void;
+  frame: FrameHandle | null;
+};
+
+const scheduleFrame = (callback: () => void): FrameHandle => {
+  if (typeof requestAnimationFrame === 'function') {
+    return {kind: 'raf', id: requestAnimationFrame(callback)};
+  }
+  return {kind: 'timeout', id: setTimeout(callback, 0) as unknown as number};
+};
+
+const cancelFrame = (frame: FrameHandle) => {
+  if (frame.kind === 'raf' && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(frame.id);
+  } else {
+    clearTimeout(frame.id);
+  }
+};
+
 const getAnimatedValue = (valueIn: TValueIn, fallback: number) => {
   if (valueIn instanceof Animated.Value) {
     return valueIn;
@@ -105,34 +134,74 @@ export default class AnimatedMapRegion extends AnimatedWithChildren {
     this.longitudeDelta.__removeChild(this);
   }
 
-  stopAnimation(callback: (region: Region) => void) {
+  stopAnimation(callback?: (region: Region) => void) {
     this.latitude.stopAnimation();
     this.longitude.stopAnimation();
     this.latitudeDelta.stopAnimation();
     this.longitudeDelta.stopAnimation();
-    callback && callback(this.__getValue());
+
+    const region = this.__getValue();
+    callback?.(region);
+    this.notifyListeners(region);
   }
 
   addListener(callback: (region: Region) => void) {
     const id = String(_uniqueId++);
-    const jointCallback = () => /*{value}*/ callback(this.__getValue());
-    this._regionListeners[id] = {
-      latitude: this.latitude.addListener(jointCallback),
-      longitude: this.longitude.addListener(jointCallback),
-      latitudeDelta: this.latitudeDelta.addListener(jointCallback),
-      longitudeDelta: this.longitudeDelta.addListener(jointCallback),
+    const listener = {
+      callback,
+      frame: null,
+    } as RegionListener;
+    const jointCallback = () => {
+      if (listener.frame) {
+        return;
+      }
+      const frame: FrameHandle = scheduleFrame(() => {
+        if (listener.frame !== frame) {
+          return;
+        }
+        listener.frame = null;
+        if (this._regionListeners[id]) {
+          listener.callback(this.__getValue());
+        }
+      });
+      listener.frame = frame;
     };
+
+    listener.latitude = this.latitude.addListener(jointCallback);
+    listener.longitude = this.longitude.addListener(jointCallback);
+    listener.latitudeDelta = this.latitudeDelta.addListener(jointCallback);
+    listener.longitudeDelta = this.longitudeDelta.addListener(jointCallback);
+    this._regionListeners[id] = listener;
     return id;
   }
 
   removeListener(id: string) {
-    this.latitude.removeListener(this._regionListeners[id].latitude);
-    this.longitude.removeListener(this._regionListeners[id].longitude);
-    this.latitudeDelta.removeListener(this._regionListeners[id].latitudeDelta);
-    this.longitudeDelta.removeListener(
-      this._regionListeners[id].longitudeDelta,
-    );
+    const listener = this._regionListeners[id];
+    if (!listener) {
+      return;
+    }
+    if (listener.frame) {
+      cancelFrame(listener.frame);
+    }
+    this.latitude.removeListener(listener.latitude);
+    this.longitude.removeListener(listener.longitude);
+    this.latitudeDelta.removeListener(listener.latitudeDelta);
+    this.longitudeDelta.removeListener(listener.longitudeDelta);
     delete this._regionListeners[id];
+  }
+
+  private notifyListeners(region: Region) {
+    for (const id of Object.keys(this._regionListeners)) {
+      const listener = this._regionListeners[id];
+      if (!listener) {
+        continue;
+      }
+      if (listener.frame) {
+        cancelFrame(listener.frame);
+        listener.frame = null;
+      }
+      listener.callback(region);
+    }
   }
 
   spring(config: Animated.SpringAnimationConfig & Region) {

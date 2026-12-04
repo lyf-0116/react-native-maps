@@ -72,6 +72,7 @@ if (Platform.OS === 'ios') {
   FabricGoogleMap = createFabricMap(GoogleMapView, GoogleCommands);
 }
 import AnimatedRegion from './AnimatedRegion';
+import {RegionChangeLedger, regionsEqual} from './RegionChangeLedger';
 
 export const MAP_TYPES: MapTypes = {
   STANDARD: 'standard',
@@ -462,7 +463,8 @@ export type MapViewProps = ViewProps & {
   /**
    * Callback that is called once before the region changes, such as when the user starts moving the map.
    * `isGesture` property indicates if the move was from the user (true) or an animation (false).
-   * **Note**: `isGesture` is supported by Google Maps only.
+   * When the native map omits `isGesture`, it is inferred from whether the
+   * change was initiated by a local region command.
    *
    * @platform iOS: Supported
    * @platform Android: Supported
@@ -472,7 +474,8 @@ export type MapViewProps = ViewProps & {
   /**
    * Callback that is called continuously when the region changes, such as when a user is dragging the map.
    * `isGesture` property indicates if the move was from the user (true) or an animation (false).
-   * **Note**: `isGesture` is supported by Google Maps only.
+   * When the native map omits `isGesture`, it is inferred from whether the
+   * change was initiated by a local region command.
    *
    * @platform iOS: Supported
    * @platform Android: Supported
@@ -482,7 +485,8 @@ export type MapViewProps = ViewProps & {
   /**
    * Callback that is called once when the region changes, such as when the user is done moving the map.
    * `isGesture` property indicates if the move was from the user (true) or an animation (false).
-   * **Note**: `isGesture` is supported by Google Maps only.
+   * When the native map omits `isGesture`, it is inferred from whether the
+   * change was initiated by a local region command.
    *
    * @platform iOS: Supported
    * @platform Android: Supported
@@ -792,11 +796,25 @@ type State = {
   isReady: boolean;
 };
 
+type NativeRegion = {
+  latitude: number | Animated.Value;
+  longitude: number | Animated.Value;
+  latitudeDelta: number | Animated.Value;
+  longitudeDelta: number | Animated.Value;
+};
+
+type RegionPropCache = {
+  native: NativeRegion;
+  value: Region;
+};
+
 class MapView extends React.Component<MapViewProps, State> {
   static Animated: Animated.AnimatedComponent<typeof MapView>;
   private map: NativeProps['ref'];
 
   private fabricMap = React.createRef<FabricMapHandle>();
+  private regionChangeLedger = new RegionChangeLedger();
+  private regionPropCache: RegionPropCache | null = null;
 
   constructor(props: MapViewProps) {
     super(props);
@@ -810,6 +828,11 @@ class MapView extends React.Component<MapViewProps, State> {
   }
 
   setNativeProps(props: Partial<NativeProps>) {
+    if (props.region) {
+      this.recordRegionDispatch(props.region as Region);
+    } else if (props.camera) {
+      this.recordRegionDispatch(null);
+    }
     // @ts-ignore
     this.map.current?.setNativeProps(props);
   }
@@ -831,6 +854,7 @@ class MapView extends React.Component<MapViewProps, State> {
   }
 
   setCamera(camera: Partial<Camera>) {
+    this.recordRegionDispatch(null);
     if (this.fabricMap.current) {
       this.fabricMap.current.setCamera(camera);
     } else if (this.map.current) {
@@ -839,6 +863,7 @@ class MapView extends React.Component<MapViewProps, State> {
   }
 
   animateCamera(camera: Partial<Camera>, opts?: {duration?: number}) {
+    this.recordRegionDispatch(null);
     if (this.fabricMap.current) {
       this.fabricMap.current.animateCamera(
         camera,
@@ -854,6 +879,7 @@ class MapView extends React.Component<MapViewProps, State> {
   }
 
   animateToRegion(region: Region, duration: number = 500) {
+    this.recordRegionDispatch(region);
     if (this.fabricMap.current) {
       this.fabricMap.current.animateToRegion(region, duration);
     } else if (this.map.current) {
@@ -861,6 +887,7 @@ class MapView extends React.Component<MapViewProps, State> {
     }
   }
   setRegion(region: Region) {
+    this.recordRegionDispatch(region);
     if (this.fabricMap.current) {
       this.fabricMap.current.animateToRegion(region, 0);
     }
@@ -868,6 +895,7 @@ class MapView extends React.Component<MapViewProps, State> {
   }
 
   fitToElements(options: FitToOptions = {}) {
+    this.recordRegionDispatch(null);
     const {
       edgePadding = {top: 0, right: 0, bottom: 0, left: 0},
       animated = true,
@@ -880,6 +908,7 @@ class MapView extends React.Component<MapViewProps, State> {
   }
 
   fitToSuppliedMarkers(markers: string[], options: FitToOptions = {}) {
+    this.recordRegionDispatch(null);
     const {
       edgePadding = {top: 0, right: 0, bottom: 0, left: 0},
       animated = true,
@@ -901,6 +930,7 @@ class MapView extends React.Component<MapViewProps, State> {
   }
 
   fitToCoordinates(coordinates: LatLng[] = [], options: FitToOptions = {}) {
+    this.recordRegionDispatch(null);
     const {
       edgePadding = {top: 0, right: 0, bottom: 0, left: 0},
       animated = true,
@@ -1103,18 +1133,34 @@ class MapView extends React.Component<MapViewProps, State> {
       this.props.onMarkerDeselect(event);
     }
   };
-  private handleRegionChange = (event: NativeSyntheticEvent<any>) => {
-    if (this.props.onRegionChange) {
-      this.props.onRegionChange(event.nativeEvent.region, {
-        isGesture: event.nativeEvent.isGesture,
-      });
-    }
-  };
+  private recordRegionDispatch(region: Region | null) {
+    this.regionChangeLedger.recordDispatch(region);
+  }
+
   private handleRegionChangeStarted = (event: NativeSyntheticEvent<any>) => {
-    if (this.props.onRegionChangeStart) {
-      this.props.onRegionChangeStart(event.nativeEvent.region, {
-        isGesture: event.nativeEvent.isGesture,
-      });
+    this.handleRegionChangeEvent(
+      'start',
+      event,
+      this.props.onRegionChangeStart,
+    );
+  };
+
+  private handleRegionChange = (event: NativeSyntheticEvent<any>) => {
+    this.handleRegionChangeEvent('change', event, this.props.onRegionChange);
+  };
+
+  private handleRegionChangeEvent = (
+    phase: 'start' | 'change' | 'complete',
+    event: NativeSyntheticEvent<any>,
+    callback?: MapViewProps['onRegionChange'],
+  ) => {
+    const {region, isGesture} = event.nativeEvent;
+    if (!region) {
+      return;
+    }
+    const details = this.regionChangeLedger.resolve(phase, region, isGesture);
+    if (callback) {
+      callback(region, details);
     }
   };
 
@@ -1134,11 +1180,11 @@ class MapView extends React.Component<MapViewProps, State> {
   };
 
   private handleRegionChangeComplete = (event: NativeSyntheticEvent<any>) => {
-    if (this.props.onRegionChangeComplete) {
-      this.props.onRegionChangeComplete(event.nativeEvent.region, {
-        isGesture: event.nativeEvent.isGesture,
-      });
-    }
+    this.handleRegionChangeEvent(
+      'complete',
+      event,
+      this.props.onRegionChangeComplete,
+    );
   };
 
   private handleLongPress = (event: NativeSyntheticEvent<any>) => {
@@ -1146,6 +1192,91 @@ class MapView extends React.Component<MapViewProps, State> {
       this.props.onLongPress(event);
     }
   };
+
+  private getNumericRegionValue(value: number | Animated.Value): number {
+    if (typeof value === 'number') {
+      return value;
+    }
+    return (value as unknown as {__getValue: () => number}).__getValue();
+  }
+
+  private getControlledRegionProp(): Region | undefined {
+    const region = this.props.region as
+      | (AnimatedRegion & {
+          latitude: Animated.Value;
+          longitude: Animated.Value;
+          latitudeDelta: Animated.Value;
+          longitudeDelta: Animated.Value;
+        })
+      | (Region & {
+          latitude: number;
+          longitude: number;
+          latitudeDelta: number;
+          longitudeDelta: number;
+        })
+      | undefined;
+
+    if (!region) {
+      this.regionPropCache = null;
+      return undefined;
+    }
+
+    const nativeRegion: NativeRegion = {
+      latitude: region.latitude,
+      longitude: region.longitude,
+      latitudeDelta: region.latitudeDelta,
+      longitudeDelta: region.longitudeDelta,
+    };
+    const isNumericRegion =
+      typeof nativeRegion.latitude === 'number' &&
+      typeof nativeRegion.longitude === 'number' &&
+      typeof nativeRegion.latitudeDelta === 'number' &&
+      typeof nativeRegion.longitudeDelta === 'number';
+    const value: Region = {
+      latitude: this.getNumericRegionValue(nativeRegion.latitude),
+      longitude: this.getNumericRegionValue(nativeRegion.longitude),
+      latitudeDelta: this.getNumericRegionValue(nativeRegion.latitudeDelta),
+      longitudeDelta: this.getNumericRegionValue(nativeRegion.longitudeDelta),
+    };
+
+    const previous = this.regionPropCache;
+    const sameAsPrevious =
+      previous &&
+      previous.native.latitude === nativeRegion.latitude &&
+      previous.native.longitude === nativeRegion.longitude &&
+      previous.native.latitudeDelta === nativeRegion.latitudeDelta &&
+      previous.native.longitudeDelta === nativeRegion.longitudeDelta;
+    const lastNativeRegion = this.regionChangeLedger.lastNativeRegion;
+    const previousIsCurrent =
+      previous &&
+      (!lastNativeRegion ||
+        regionsEqual(previous.value, lastNativeRegion) ||
+        this.regionChangeLedger.hasPendingDispatch);
+
+    if (
+      previous &&
+      sameAsPrevious &&
+      (!isNumericRegion ||
+        previousIsCurrent ||
+        this.regionChangeLedger.hasActiveSession)
+    ) {
+      return previous.native as Region;
+    }
+
+    if (
+      isNumericRegion &&
+      lastNativeRegion &&
+      regionsEqual(value, lastNativeRegion)
+    ) {
+      // This prop is the echo of a region that native has already applied.
+      // Keep the previous object so React does not send the same region back.
+      return previous?.native as Region | undefined;
+    }
+
+    this.recordRegionDispatch(value);
+    this.regionPropCache = {native: nativeRegion, value};
+    return nativeRegion as Region;
+  }
 
   render() {
     // Define props specifically for MapFabricNativeProps
@@ -1203,13 +1334,9 @@ class MapView extends React.Component<MapViewProps, State> {
       pointsOfInterestFilter: this.props.pointsOfInterestFilter,
       ...restProps,
     };
-    if (this.props.region) {
-      props.region = {
-        latitude: this.props.region.latitude,
-        longitude: this.props.region.longitude,
-        latitudeDelta: this.props.region.latitudeDelta,
-        longitudeDelta: this.props.region.longitudeDelta,
-      };
+    const controlledRegion = this.getControlledRegionProp();
+    if (controlledRegion) {
+      props.region = controlledRegion;
     }
 
     if (this.state.isReady) {

@@ -749,7 +749,8 @@ export interface MapFabricNativeProps extends ViewProps {
   /**
    * Callback that is called once before the region changes, such as when the user starts moving the map.
    * `isGesture` property indicates if the move was from the user (true) or an animation (false).
-   * **Note**: `isGesture` is supported by Google Maps only.
+   * When the native map omits `isGesture`, it is inferred from whether the
+   * change was initiated by a local region command.
    *
    * @platform iOS: Supported
    * @platform Android: Supported
@@ -759,7 +760,8 @@ export interface MapFabricNativeProps extends ViewProps {
   /**
    * Callback that is called continuously when the region changes, such as when a user is dragging the map.
    * `isGesture` property indicates if the move was from the user (true) or an animation (false).
-   * **Note**: `isGesture` is supported by Google Maps only.
+   * When the native map omits `isGesture`, it is inferred from whether the
+   * change was initiated by a local region command.
    *
    * @platform iOS: Supported
    * @platform Android: Supported
@@ -769,7 +771,8 @@ export interface MapFabricNativeProps extends ViewProps {
   /**
    * Callback that is called once when the region changes, such as when the user is done moving the map.
    * `isGesture` property indicates if the move was from the user (true) or an animation (false).
-   * **Note**: `isGesture` is supported by Google Maps only.
+   * When the native map omits `isGesture`, it is inferred from whether the
+   * change was initiated by a local region command.
    *
    * @platform iOS: Supported
    * @platform Android: Supported

@@ -919,7 +919,7 @@ static int kDragCenterContext;
         return;
     }
 #define FLUSH_NAN(value) (isnan(value) ? 0 : value)
-    if (mapView.onRegionChangeStart) mapView.onRegionChangeStart(@{
+    if (!mapView.ignoreRegionChanges && mapView.onRegionChangeStart) mapView.onRegionChangeStart(@{
         @"region": @{
             @"latitude": @(FLUSH_NAN(region.center.latitude)),
             @"longitude": @(FLUSH_NAN(region.center.longitude)),
